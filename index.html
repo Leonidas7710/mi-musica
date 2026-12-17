@@ -202,12 +202,11 @@ dialog::backdrop{background:#0006;-webkit-backdrop-filter:blur(6px);backdrop-fil
   </div>
 
   <div class="step">
-    <h3>3. Last.fm (radio que pega con lo anterior)</h3>
-    <ol>
-      <li>Crea una cuenta en <a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">last.fm/api/account/create</a> y rellena el formulario (nombre: Mi música).</li>
-      <li>Pega aquí la <b>API key</b>:</li>
-    </ol>
-    <input id="lfmKey" placeholder="API key de Last.fm" autocomplete="off" spellcheck="false">
+    <h3>3. Radio automática</h3>
+    <p>Ya está lista: elige canciones parecidas usando Deezer, gratis y sin clave. No tienes que hacer nada.</p>
+    <details><summary>Opcional: clave de Last.fm (solo si tienes Last.fm Pro)</summary>
+      <input id="lfmKey" placeholder="API key de Last.fm" autocomplete="off" spellcheck="false" style="margin-top:10px">
+    </details>
   </div>
 
   <details class="step">
@@ -561,8 +560,33 @@ async function resolve(c) {
       const it = j?.tracks?.items?.[0]; if (it) return spTrack(it);
     } catch {}
   }
-  return cfg.ytKey ? { title: c.title, artist: c.artist, art: '' } : null;
+  return cfg.ytKey ? { title: c.title, artist: c.artist, art: c.art || '', ms: c.ms || 0 } : null;
 }
+
+/* ---------- Deezer (gratis, sin clave) ---------- */
+let dzN = 0;
+function dz(path, params = {}) {
+  return new Promise((res, rej) => {
+    const cb = '__dz' + (++dzN) + Date.now(), sc = document.createElement('script');
+    const done = () => { clearTimeout(t); delete window[cb]; sc.remove() };
+    const t = setTimeout(() => { done(); rej(new Error('Deezer no responde')) }, 8000);
+    window[cb] = d => { done(); d && d.error ? rej(new Error(d.error.message || 'Deezer')) : res(d || {}) };
+    sc.onerror = () => { done(); rej(new Error('Deezer')) };
+    sc.src = 'https://api.deezer.com/' + path + '?' + new URLSearchParams({ ...params, output: 'jsonp', callback: cb });
+    document.body.appendChild(sc);
+  });
+}
+const cleanTitle = t => String(t || '').replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s+-\s+.*$/, '').trim();
+async function deezerCands(seed) {
+  const a = firstArtist(seed.artist);
+  let j = await dz('search', { q: `artist:"${a}" track:"${cleanTitle(seed.title)}"`, limit: 1 });
+  let id = j.data?.[0]?.artist?.id;
+  if (!id) { j = await dz('search/artist', { q: a, limit: 1 }); id = j.data?.[0]?.id }
+  if (!id) return [];
+  const r = await dz(`artist/${id}/radio`, { limit: 60 });
+  return (r.data || []).map(x => ({ title: x.title, artist: x.artist?.name || '', art: x.album?.cover_medium || '', ms: (x.duration || 0) * 1000, same: x.artist?.id === id }));
+}
+
 async function radioPick(seed) {
   if (!seed) return null;
   const played = new Set([seed, ...S.hist, ...S.queue].map(keyOf));
@@ -586,6 +610,14 @@ async function radioPick(seed) {
       }
     } catch {}
   }
+  if (!cands.length) {
+    try {
+      const all = fresh(await deezerCands(seed));
+      // sobre todo otros artistas parecidos, y de vez en cuando uno del mismo
+      cands = shuffle(all.filter(c => !c.same)).slice(0, 8).concat(shuffle(all.filter(c => c.same)).slice(0, 2));
+      cands = shuffle(cands.slice(0, 4)).concat(cands.slice(4));
+    } catch {}
+  }
   for (const c of cands.slice(0, 6)) { const t = await resolve(c); if (t && !played.has(keyOf(t))) return t }
   if (spOn()) {
     try {
@@ -594,7 +626,6 @@ async function radioPick(seed) {
       if (opts.length) return opts[Math.floor(Math.random() * opts.length)];
     } catch {}
   }
-  if (!cfg.lfmKey) toast('Para la radio, añade la clave de Last.fm en Ajustes');
   return null;
 }
 
